@@ -141,7 +141,7 @@
     <input type="file" id="input_backup" style="display:none" onchange="importarBackup(this)">
 </div>
 
-<footer>Delta Engenharia - Gestão v2.6</footer>
+<footer>Delta Engenharia - Gestão v2.7</footer>
 
 <script>
     let db = {
@@ -298,7 +298,7 @@
     function renderTabelasCadastros() {
         const btn = (t, id) => `<button class="btn-tabela" style="background:var(--warning)" onclick="carregarEdicao('${t}',${id})">E</button><button class="btn-tabela" style="background:var(--danger)" onclick="excluir('${t}',${id})">X</button>`;
         document.getElementById('lista_f_tab').innerHTML = `<table><tr><th>Nome</th><th>PIX</th><th>R$</th><th>Ações</th></tr>` + db.funcionarios.map(f => `<tr><td>${f.nome}</td><td>${f.pix}</td><td>${f.valor}</td><td>${btn('f',f.id)}</td></tr>`).join('') + `</table>`;
-        document.getElementById('lista_o_tab').innerHTML = `<table><tr><th>Sigla</th><th>Ações</th></tr>` + db.obras.map(o => `<tr><td>${o.sigla}</td><td>${btn('o',o.id)}</td></tr>`).join('') + `</table>`;
+        document.getElementById('lista_o_tab').innerHTML = `<table><tr><th>Nome</th><th>Sigla</th><th>Ações</th></tr>` + db.obras.map(o => `<tr><td>${o.nome || ''}</td><td>${o.sigla}</td><td>${btn('o',o.id)}</td></tr>`).join('') + `</table>`;
         document.getElementById('lista_q_tab').innerHTML = `<table><tr><th>Quinzena</th><th>Período</th><th>Ações</th></tr>` + db.quinzenas.map(q => `<tr><td>${q.nome}</td><td>${q.inicio} / ${q.fim}</td><td>${btn('q',q.id)}</td></tr>`).join('') + `</table>`;
     }
 
@@ -333,6 +333,12 @@
         });
     }
 
+    // Nome da obra a partir da sigla (se a obra não tiver nome ou foi excluída, mostra a própria sigla)
+    function nomeDaObra(sigla) {
+        const o = db.obras.find(x => x.sigla === sigla);
+        return (o && o.nome && o.nome.trim()) ? o.nome : sigla;
+    }
+
     function renderResumoObra() {
         const qId = document.getElementById('sel_resumo_q').value;
         let resumo = {}; db.obras.forEach(o => resumo[o.sigla] = 0);
@@ -347,7 +353,7 @@
             }
         });
         let html = "";
-        for(let obra in resumo) html += `<div class="card-obra"><span><strong>${obra}</strong></span> <span>R$ ${resumo[obra].toFixed(2)}</span></div>`;
+        for(let obra in resumo) html += `<div class="card-obra"><span><strong>${nomeDaObra(obra)}</strong></span> <span>R$ ${resumo[obra].toFixed(2)}</span></div>`;
         document.getElementById('container_resumo_obra').innerHTML = html || "Sem lançamentos nesta quinzena.";
     }
 
@@ -366,17 +372,94 @@
     }
 
     function exportarExcel() {
-        let wb = XLSX.utils.book_new();
-        let ws_data = [];
-        document.querySelectorAll("#tabela_final tr").forEach(row => {
-            let rData = [];
-            row.querySelectorAll("th, td").forEach(cell => {
-                const inp = cell.querySelector("input");
-                rData.push(inp ? inp.value : cell.innerText);
-            });
-            ws_data.push(rData);
+        const qId = document.getElementById('sel_rel_q').value;
+        const q = db.quinzenas.find(x => x.id == qId);
+        if(!q) return alert("Selecione um período de fechamento!");
+
+        // Valores da tabela na tela (inclui alterações ainda não salvas)
+        const tela = {};
+        document.querySelectorAll('#tabela_final .r-inp').forEach(inp => {
+            const { d, f, field } = inp.dataset;
+            if(!tela[d]) tela[d] = {};
+            if(!tela[d][f]) tela[d][f] = {};
+            tela[d][f][field] = inp.value;
         });
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(ws_data), "Fechamento");
+
+        const dias = [];
+        let d = new Date(q.inicio + "T00:00:00");
+        const dFim = new Date(q.fim + "T00:00:00");
+        while(d <= dFim) { dias.push(new Date(d)); d.setDate(d.getDate()+1); }
+
+        const colTotal = 1 + dias.length * 4;
+        const titulosFim = ['TOTAL R$', 'PERÍODOS (M+T)', 'DIAS TRABALHADOS', 'DIAS COM HE', 'TOTAL HORAS EXTRAS'];
+        const nCols = colTotal + titulosFim.length;
+        const novaLinha = () => new Array(nCols).fill(null); // null = célula realmente vazia
+
+        const l1 = novaLinha(), l2 = novaLinha();
+        l1[0] = 'DIARISTA';
+        const merges = [{ s: {r:0, c:0}, e: {r:1, c:0} }];
+        dias.forEach((dia, i) => {
+            const c0 = 1 + i * 4;
+            l1[c0] = `${dia.getDate()}/${dia.getMonth()+1}`;
+            merges.push({ s: {r:0, c:c0}, e: {r:0, c:c0+3} });   // data mesclada sobre M, T, HE, OB
+            l2[c0] = 'M'; l2[c0+1] = 'T'; l2[c0+2] = 'HE'; l2[c0+3] = 'OB';
+        });
+        titulosFim.forEach((t, k) => {
+            l1[colTotal + k] = t;
+            merges.push({ s: {r:0, c:colTotal+k}, e: {r:1, c:colTotal+k} });
+        });
+
+        const ws_data = [l1, l2];
+        db.funcionarios.forEach(f => {
+            const row = novaLinha();
+            row[0] = f.nome;
+            const valor = parseFloat(f.valor) || 0;
+            let periodos = 0, diasHE = 0, horasHE = 0, vHE = 0;
+
+            dias.forEach((dia, i) => {
+                const dt = `${dia.getFullYear()}-${String(dia.getMonth() + 1).padStart(2, '0')}-${String(dia.getDate()).padStart(2, '0')}`;
+                const l = tela[dt]?.[String(f.id)] || db.lancamentos[qId]?.[dt]?.[f.id] || {};
+                const c0 = 1 + i * 4;
+                const m = String(l.m || '').trim(), t = String(l.t || '').trim(), heo = String(l.heo || '').trim();
+                if(m) { row[c0] = m; periodos++; }
+                if(t) { row[c0+1] = t; periodos++; }
+                const he = parseFloat(String(l.hev || '').replace(',', '.'));
+                if(!isNaN(he) && he !== 0) {
+                    row[c0+2] = he;           // horas como número
+                    diasHE++; horasHE += he;
+                    vHE += calcularValorHE(valor, he);
+                }
+                if(heo) row[c0+3] = heo;
+            });
+
+            row[colTotal]   = Math.round(((periodos * 0.5 * valor) + vHE) * 100) / 100; // número, não texto
+            row[colTotal+1] = periodos;
+            row[colTotal+2] = periodos / 2;
+            row[colTotal+3] = diasHE;
+            row[colTotal+4] = horasHE;
+            ws_data.push(row);
+        });
+
+        const ws = XLSX.utils.aoa_to_sheet(ws_data);
+        ws['!merges'] = merges;
+
+        // Formatos de número (o Excel mostra com a vírgula do idioma do usuário)
+        for(let r = 2; r < ws_data.length; r++) {
+            const fmt = (c, z) => { const a = XLSX.utils.encode_cell({r, c}); if(ws[a] && ws[a].t === 'n') ws[a].z = z; };
+            fmt(colTotal, '"R$" #,##0.00');
+            fmt(colTotal+1, '0');
+            fmt(colTotal+2, '0.0');
+            fmt(colTotal+3, '0');
+            fmt(colTotal+4, '0.0');
+            dias.forEach((dia, i) => fmt(1 + i*4 + 2, '0.0'));
+        }
+
+        ws['!cols'] = [{ wch: 26 }]
+            .concat(dias.flatMap(() => [{ wch: 5 }, { wch: 5 }, { wch: 5 }, { wch: 5 }]))
+            .concat([{ wch: 14 }, { wch: 16 }, { wch: 18 }, { wch: 13 }, { wch: 20 }]);
+
+        let wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, "Fechamento");
         XLSX.writeFile(wb, `DELTA_GERAL_${getDataLocalISO()}.xlsx`);
     }
 
