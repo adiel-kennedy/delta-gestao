@@ -12,6 +12,9 @@
     <meta name="theme-color" content="#1a2a3a">
 
     <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
     <style>
         :root { --primary: #1a2a3a; --secondary: #27ae60; --accent: #2980b9; --danger: #c0392b; --bg: #f0f2f5; --whatsapp: #25d366; --warning: #e67e22; }
@@ -48,6 +51,16 @@
     </style>
 </head>
 <body>
+
+<div id="telaLogin" style="position:fixed; inset:0; z-index:9999; background:var(--bg); display:flex; align-items:center; justify-content:center; padding:20px;">
+    <div style="background:#fff; padding:25px; border-radius:10px; width:100%; max-width:340px; box-shadow:0 2px 12px rgba(0,0,0,0.15);">
+        <h2 style="margin-top:0; text-align:center; color:var(--primary);">DELTA ENGENHARIA</h2>
+        <div class="form-group"><label>E-mail</label><input type="email" id="login_email" autocomplete="username"></div>
+        <div class="form-group"><label>Senha</label><input type="password" id="login_senha" autocomplete="current-password" onkeydown="if(event.key==='Enter') entrar()"></div>
+        <div id="login_erro" style="color:var(--danger); font-size:13px; min-height:18px; margin-bottom:8px;"></div>
+        <button class="btn-save" onclick="entrar()">ENTRAR</button>
+    </div>
+</div>
 
 <header><h1>DELTA ENGENHARIA LTDA.</h1></header>
 
@@ -139,17 +152,171 @@
     <button class="btn-save" style="background:var(--warning)" onclick="fazerBackup()">📥 BAIXAR BACKUP .TXT</button>
     <button class="btn-save" style="background:#9b59b6" onclick="document.getElementById('input_backup').click()">📤 IMPORTAR BACKUP</button>
     <input type="file" id="input_backup" style="display:none" onchange="importarBackup(this)">
+    <div id="usuario_logado" style="margin-top:20px; font-size:13px; color:#555;"></div>
+    <button class="btn-save" style="background:var(--danger)" onclick="sair()">🚪 SAIR</button>
 </div>
 
-<footer>Delta Engenharia - Gestão v2.7</footer>
+<footer>Delta Engenharia - Gestão v2.8<span id="status_sync"></span></footer>
 
 <script>
-    let db = {
-        funcionarios: JSON.parse(localStorage.getItem('f') || '[]'),
-        obras: JSON.parse(localStorage.getItem('o') || '[]'),
-        quinzenas: JSON.parse(localStorage.getItem('q') || '[]'),
-        lancamentos: JSON.parse(localStorage.getItem('l') || '{}')
+    // ===== CONFIGURAÇÃO DO FIREBASE =====
+    // Cole aqui os dados do seu projeto (Firebase > Configurações do projeto > Seus aplicativos > Config).
+    const firebaseConfig = {
+        apiKey: "AIzaSyChlOP7uh8cxTSO7j4buimiM7JSDzc_3K4",
+        authDomain: "deltaltda-gestao.firebaseapp.com",
+        projectId: "deltaltda-gestao",
+        storageBucket: "deltaltda-gestao.firebasestorage.app",
+        messagingSenderId: "332667047313",
+        appId: "1:332667047313:web:2de6f9df7f9842ce611e30"
     };
+    // =====================================
+
+    // Os dados agora ficam na nuvem (Firestore); aqui é só a cópia em memória.
+    let db = { funcionarios: [], obras: [], quinzenas: [], lancamentos: {} };
+    let fbAuth = null, fbDb = null;
+    let pontoEditado = false, relEditado = false;
+    let sincronizando = false, migracaoVerificada = false, ultimoAlertaErro = 0;
+    const confirmadosPeloServidor = new Set();
+
+    // ---------- Gravação na nuvem ----------
+    function erroNuvem(e) {
+        console.error(e);
+        if(Date.now() - ultimoAlertaErro < 10000) return;
+        ultimoAlertaErro = Date.now();
+        alert(e && e.code === 'permission-denied'
+            ? "Sem permissão para gravar. Verifique se o seu e-mail está autorizado nas regras do Firestore."
+            : "Erro ao sincronizar com a nuvem: " + (e && e.message ? e.message : e));
+    }
+    function gravarLista(tipo) {
+        fbDb.collection('cadastros').doc(tipo).set({ itens: db[tipo] }).catch(erroNuvem);
+    }
+    function gravarLancamentos(qId, dados) {
+        fbDb.collection('lancamentos').doc(String(qId)).set(dados, { merge: true }).catch(erroNuvem);
+    }
+    function enviarParaNuvem(d) {
+        const lote = fbDb.batch();
+        ['funcionarios', 'obras', 'quinzenas'].forEach(t =>
+            lote.set(fbDb.collection('cadastros').doc(t), { itens: d[t] || [] }));
+        Object.keys(d.lancamentos || {}).forEach(qId =>
+            lote.set(fbDb.collection('lancamentos').doc(String(qId)), d.lancamentos[qId]));
+        return lote.commit().then(() => alert("Dados enviados para a nuvem!")).catch(erroNuvem);
+    }
+    function limparFormulario(tipo) {
+        const campos = { funcionarios: ['f_id','f_nome','f_pix','f_valor'], obras: ['o_id','o_nome','o_sigla'], quinzenas: ['q_id','q_nome','q_ini','q_fim'] };
+        campos[tipo].forEach(id => document.getElementById(id).value = '');
+    }
+
+    // ---------- Login e sincronização ----------
+    function mostrarErroLogin(msg) { document.getElementById('login_erro').innerText = msg; }
+    function traduzirErroLogin(e) {
+        const m = {
+            'auth/invalid-credential': 'E-mail ou senha incorretos.',
+            'auth/wrong-password': 'E-mail ou senha incorretos.',
+            'auth/user-not-found': 'E-mail ou senha incorretos.',
+            'auth/invalid-email': 'E-mail inválido.',
+            'auth/too-many-requests': 'Muitas tentativas. Aguarde um pouco e tente de novo.',
+            'auth/network-request-failed': 'Sem conexão com a internet.',
+            'auth/unauthorized-domain': 'Este endereço do app não está autorizado no Firebase (Authentication > Configurações > Domínios autorizados).'
+        };
+        return m[e.code] || ('Erro ao entrar: ' + e.message);
+    }
+    function entrar() {
+        const email = document.getElementById('login_email').value.trim();
+        const senha = document.getElementById('login_senha').value;
+        if(!fbAuth) return mostrarErroLogin("Firebase não configurado.");
+        if(!email || !senha) return mostrarErroLogin("Informe e-mail e senha.");
+        mostrarErroLogin("");
+        fbAuth.signInWithEmailAndPassword(email, senha).catch(e => mostrarErroLogin(traduzirErroLogin(e)));
+    }
+    function sair() { fbAuth.signOut().then(() => location.reload()); }
+
+    function atualizarStatusRede() {
+        document.getElementById('status_sync').innerText = navigator.onLine
+            ? ' | ☁️ Online'
+            : ' | 📴 Sem internet (salvo no aparelho; sincroniza ao voltar)';
+    }
+
+    function refrescarTela() {
+        preencherSelects();
+        renderTabelasCadastros();
+        const ativa = document.querySelector('.page.active')?.id;
+        if(ativa === 'pagePonto' && !pontoEditado) { verificarDataQuinzena(); atualizarPontoHoje(); }
+        if(ativa === 'pageRelatorios' && !relEditado) renderRelatorio();
+        if(ativa === 'pageResumoObra') renderResumoObra();
+    }
+
+    function aoReceberDados(tipo, doCache) {
+        if(!doCache) confirmadosPeloServidor.add(tipo);
+        refrescarTela();
+        if(!migracaoVerificada && confirmadosPeloServidor.size === 4) {
+            migracaoVerificada = true;
+            verificarMigracao();
+        }
+    }
+
+    // Se a nuvem estiver vazia e este aparelho tiver dados da versão antiga, oferece enviá-los
+    function verificarMigracao() {
+        const nuvemVazia = !db.funcionarios.length && !db.obras.length && !db.quinzenas.length && !Object.keys(db.lancamentos).length;
+        if(!nuvemVazia || localStorage.getItem('migrado_nuvem')) return;
+        let local;
+        try {
+            local = {
+                funcionarios: JSON.parse(localStorage.getItem('f') || '[]'),
+                obras: JSON.parse(localStorage.getItem('o') || '[]'),
+                quinzenas: JSON.parse(localStorage.getItem('q') || '[]'),
+                lancamentos: JSON.parse(localStorage.getItem('l') || '{}')
+            };
+        } catch(e) { return; }
+        const temDados = local.funcionarios.length || local.obras.length || local.quinzenas.length || Object.keys(local.lancamentos).length;
+        if(!temDados) return;
+        if(confirm("A nuvem ainda está vazia, mas este aparelho tem dados salvos da versão anterior. Enviar esses dados para a nuvem agora?")) {
+            enviarParaNuvem(local);
+            localStorage.setItem('migrado_nuvem', '1');
+        }
+    }
+
+    function iniciarSincronizacao() {
+        ['funcionarios', 'obras', 'quinzenas'].forEach(t => {
+            fbDb.collection('cadastros').doc(t).onSnapshot(snap => {
+                db[t] = snap.exists ? (snap.data().itens || []) : [];
+                aoReceberDados(t, snap.metadata.fromCache);
+            }, erroNuvem);
+        });
+        fbDb.collection('lancamentos').onSnapshot(snap => {
+            snap.docChanges().forEach(c => {
+                if(c.type === 'removed') delete db.lancamentos[c.doc.id];
+                else db.lancamentos[c.doc.id] = c.doc.data();
+            });
+            aoReceberDados('lancamentos', snap.metadata.fromCache);
+        }, erroNuvem);
+    }
+
+    function iniciarApp() {
+        atualizarStatusRede();
+        window.addEventListener('online', atualizarStatusRede);
+        window.addEventListener('offline', atualizarStatusRede);
+        document.getElementById('corpo_hoje').addEventListener('input', () => pontoEditado = true);
+        document.getElementById('container_relatorio').addEventListener('input', () => relEditado = true);
+
+        if(String(firebaseConfig.apiKey).startsWith('COLE')) {
+            return mostrarErroLogin("Firebase ainda não configurado: preencha o bloco firebaseConfig no início do script.");
+        }
+        firebase.initializeApp(firebaseConfig);
+        fbAuth = firebase.auth();
+        fbDb = firebase.firestore();
+        fbDb.enablePersistence({ synchronizeTabs: true }).catch(() => {}); // funciona sem internet e sincroniza depois
+
+        fbAuth.onAuthStateChanged(user => {
+            if(user) {
+                document.getElementById('telaLogin').style.display = 'none';
+                document.getElementById('usuario_logado').innerText = 'Conectado como: ' + user.email;
+                if(!sincronizando) { sincronizando = true; iniciarSincronizacao(); }
+                showPage('pagePonto');
+            } else {
+                document.getElementById('telaLogin').style.display = 'flex';
+            }
+        });
+    }
 
     function showPage(id) {
         document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
@@ -188,7 +355,8 @@
         });
         
         db.lancamentos[qId][dtLocal] = registrosHoje;
-        localStorage.setItem('l', JSON.stringify(db.lancamentos));
+        gravarLancamentos(qId, { [dtLocal]: registrosHoje });
+        pontoEditado = false;
         alert(`Sucesso! Ponto salvo em ${dtLocal}`);
     }
 
@@ -213,6 +381,7 @@
                 <td>${gerarSelObra(`heo_${i}`, l.heo)}</td></tr>`;
         });
         document.getElementById('corpo_hoje').innerHTML = html;
+        pontoEditado = false;
     }
 
     function gerarSelObra(id, valorPreenchido = "") {
@@ -259,17 +428,25 @@
         });
         document.getElementById('container_relatorio').innerHTML = h + `</tbody></table>`;
         document.getElementById('btn_salvar_edicao').style.display = 'block';
+        relEditado = false;
     }
 
     function salvarAlteracoesRelatorio() {
+        const grav = {};
         document.querySelectorAll('.r-inp').forEach(inp => {
             const { q, d, f, field } = inp.dataset;
+            const atual = db.lancamentos[q]?.[d]?.[f];
+            if(!atual && inp.value === '') return; // não cria registro vazio
             if(!db.lancamentos[q]) db.lancamentos[q] = {};
             if(!db.lancamentos[q][d]) db.lancamentos[q][d] = {};
             if(!db.lancamentos[q][d][f]) db.lancamentos[q][d][f] = {m:'', t:'', hev:'', heo:''};
             db.lancamentos[q][d][f][field] = inp.value;
+            if(!grav[q]) grav[q] = {};
+            if(!grav[q][d]) grav[q][d] = {};
+            grav[q][d][f] = db.lancamentos[q][d][f];
         });
-        localStorage.setItem('l', JSON.stringify(db.lancamentos));
+        Object.keys(grav).forEach(q => gravarLancamentos(q, grav[q]));
+        relEditado = false;
         renderRelatorio();
         alert("Planilha de fechamento atualizada!");
     }
@@ -291,8 +468,10 @@
         let list = db[tipo];
         let idx = list.findIndex(x => x.id == obj.id);
         if(idx===-1) list.push(obj); else list[idx]=obj;
-        localStorage.setItem(map[tipo][1], JSON.stringify(list));
-        location.reload();
+        gravarLista(tipo);
+        limparFormulario(tipo);
+        renderTabelasCadastros();
+        preencherSelects();
     }
 
     function renderTabelasCadastros() {
@@ -315,7 +494,7 @@
             const tipos = { f: 'f', o: 'o', q: 'q' };
             const tipoDb = { f: 'funcionarios', o: 'obras', q: 'quinzenas' };
             db[tipoDb[t]] = db[tipoDb[t]].filter(x => x.id != id);
-            localStorage.setItem(tipos[t], JSON.stringify(db[tipoDb[t]]));
+            gravarLista(tipoDb[t]);
             renderTabelasCadastros();
         }
     }
@@ -478,19 +657,19 @@
     }
 
     function importarBackup(input) {
+        const arq = input.files[0];
+        if(!arq) return;
         const reader = new FileReader();
         reader.onload = () => {
-            const d = JSON.parse(reader.result);
-            localStorage.setItem('f', JSON.stringify(d.funcionarios));
-            localStorage.setItem('o', JSON.stringify(d.obras));
-            localStorage.setItem('q', JSON.stringify(d.quinzenas));
-            localStorage.setItem('l', JSON.stringify(d.lancamentos));
-            location.reload();
+            let d;
+            try { d = JSON.parse(reader.result); } catch(e) { input.value = ''; return alert("Arquivo de backup inválido."); }
+            if(confirm("Enviar os dados deste backup para a nuvem? Os cadastros atuais serão substituídos pelos do backup.")) enviarParaNuvem(d);
+            input.value = '';
         };
-        reader.readAsText(input.files[0]);
+        reader.readAsText(arq);
     }
 
-    showPage('pagePonto');
+    iniciarApp();
 </script>
 </body>
 </html>
