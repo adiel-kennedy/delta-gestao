@@ -31,6 +31,9 @@
         .form-group { margin-bottom: 12px; }
         label { display: block; font-weight: bold; margin-bottom: 5px; font-size: 13px; }
         input, select { width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; font-size: 15px; }
+        input[type="checkbox"] { width: auto; padding: 0; margin: 0; }
+        .check-ativo { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 14px; cursor: pointer; }
+        .check-ativo input { width: 18px; height: 18px; }
         
         button.btn-save { background: var(--secondary); color: white; border: none; padding: 12px; cursor: pointer; width: 100%; font-weight: bold; border-radius: 8px; margin-top: 5px; }
         
@@ -41,11 +44,18 @@
         .col-nome { text-align: left; min-width: 100px; font-weight: bold; background: #fdfdfd; position: sticky; left: 0; z-index: 1; }
         .input-mini { width: 45px; padding: 4px; font-size: 10px; text-align: center; border: 1px solid #eee; }
         .total-final { background: #d4edda; font-weight: bold; color: #155724; }
+
+        /* Destaque das colunas de hora extra (HE e OB/Obra HE) */
+        th.th-he { background: #d35400; color: white; }
+        td.col-he { background: #fff3cd; }
+        td.col-he input, td.col-he select { background: #fffbea; border-color: #f0d98a; }
+        .dia-sem { display: block; font-size: 9px; font-weight: normal; text-transform: uppercase; opacity: 0.85; }
         
         .alert-data { background: #ff7675; color: white; padding: 12px; border-radius: 6px; text-align: center; margin-bottom: 10px; font-weight: bold; display: none; }
         .btn-tabela { padding: 4px 6px; border: none; border-radius: 4px; color: white; cursor: pointer; margin: 2px; font-size: 10px; }
         
         .card-obra { background: #fff; border-left: 5px solid var(--secondary); padding: 12px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 4px rgba(0,0,0,0.1); border-radius: 4px; }
+        .card-total { background: var(--primary); color: #f1c40f; border-left: 5px solid #f1c40f; font-size: 16px; margin-top: 12px; }
         
         footer { position: fixed; bottom: 0; left: 0; width: 100%; background: #fff; text-align: center; padding: 10px 0; font-size: 10px; border-top: 1px solid #eee; }
     </style>
@@ -81,7 +91,7 @@
     <div id="header_hoje" style="text-align: center; font-weight: bold; margin: 10px 0; color: var(--accent); border: 1px solid #eee; padding: 5px;"></div>
     <div style="overflow-x: auto;">
         <table id="tab_ponto">
-            <thead><tr><th>DIARISTA</th><th>MANHÃ</th><th>TARDE</th><th>HE</th><th>OBRA HE</th></tr></thead>
+            <thead><tr><th>DIARISTA</th><th>MANHÃ</th><th>TARDE</th><th class="th-he">HE</th><th class="th-he">OBRA HE</th></tr></thead>
             <tbody id="corpo_hoje"></tbody>
         </table>
     </div>
@@ -130,6 +140,7 @@
         <input type="text" id="f_nome" placeholder="Nome Completo">
         <input type="text" id="f_pix" placeholder="Chave PIX">
         <input type="number" id="f_valor" placeholder="Valor da Diária">
+        <label class="check-ativo"><input type="checkbox" id="f_ativo" checked> Ativo</label>
     </div>
     <button class="btn-save" onclick="salvarGeral('funcionarios')">SALVAR DIARISTA</button>
     <button onclick="exportarDiaristas()" style="margin-top:10px; width:100%; padding:12px; background:#34495e; color:white; border:none; border-radius:8px; font-weight:bold; cursor:pointer;">📋 EXPORTAR LISTA PIX (EXCEL)</button>
@@ -156,7 +167,7 @@
     <button class="btn-save" style="background:var(--danger)" onclick="sair()">🚪 SAIR</button>
 </div>
 
-<footer>Delta Engenharia - Gestão v2.8<span id="status_sync"></span></footer>
+<footer>Delta Engenharia - Gestão v2.9<span id="status_sync"></span></footer>
 
 <script>
     // ===== CONFIGURAÇÃO DO FIREBASE =====
@@ -177,6 +188,12 @@
     let pontoEditado = false, relEditado = false;
     let sincronizando = false, migracaoVerificada = false, ultimoAlertaErro = 0;
     const confirmadosPeloServidor = new Set();
+
+    const DIAS_SEMANA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+
+    // Funcionário sem o campo "ativo" (cadastrado antes desta versão) conta como ativo
+    function estaAtivo(f) { return f.ativo !== false; }
+    function funcionariosAtivos() { return db.funcionarios.filter(estaAtivo); }
 
     // ---------- Gravação na nuvem ----------
     function erroNuvem(e) {
@@ -204,6 +221,7 @@
     function limparFormulario(tipo) {
         const campos = { funcionarios: ['f_id','f_nome','f_pix','f_valor'], obras: ['o_id','o_nome','o_sigla'], quinzenas: ['q_id','q_nome','q_ini','q_fim'] };
         campos[tipo].forEach(id => document.getElementById(id).value = '');
+        if(tipo === 'funcionarios') document.getElementById('f_ativo').checked = true;
     }
 
     // ---------- Login e sincronização ----------
@@ -343,9 +361,10 @@
         if(!qId) return alert("Selecione uma quinzena ativa!");
         
         db.lancamentos[qId] = db.lancamentos[qId] || {};
-        const registrosHoje = {};
+        // Parte dos registros já existentes do dia, para não apagar os de diaristas inativos
+        const registrosHoje = Object.assign({}, db.lancamentos[qId][dtLocal] || {});
         
-        db.funcionarios.forEach((f, i) => {
+        funcionariosAtivos().forEach((f, i) => {
             registrosHoje[f.id] = {
                 m: document.getElementById(`m_${i}`).value,
                 t: document.getElementById(`t_${i}`).value,
@@ -368,17 +387,19 @@
         // Busca lançamentos já existentes para hoje
         const hojeSalvo = db.lancamentos[qId]?.[dtISO] || {};
 
-        document.getElementById('header_hoje').innerText = dt.toLocaleDateString('pt-BR', {weekday:'long', day:'2-digit', month:'long', year:'numeric'});
+        const dataTxt = dt.toLocaleDateString('pt-BR', {day:'2-digit', month:'long', year:'numeric'});
+        const semanaTxt = dt.toLocaleDateString('pt-BR', {weekday:'long'});
+        document.getElementById('header_hoje').innerHTML = `${dataTxt}<br><small style="text-transform:capitalize; font-weight:normal;">${semanaTxt}</small>`;
         
         let html = "";
-        db.funcionarios.forEach((f, i) => {
+        funcionariosAtivos().forEach((f, i) => {
             const l = hojeSalvo[f.id] || {m:'', t:'', hev:'', heo:''};
             
             html += `<tr><td class="col-nome">${f.nome}<br><small>R$ ${f.valor}</small></td>
                 <td>${gerarSelObra(`m_${i}`, l.m)}</td>
                 <td>${gerarSelObra(`t_${i}`, l.t)}</td>
-                <td><input type="number" class="input-mini" id="hev_${i}" step="0.5" value="${l.hev}"></td>
-                <td>${gerarSelObra(`heo_${i}`, l.heo)}</td></tr>`;
+                <td class="col-he"><input type="number" class="input-mini" id="hev_${i}" step="0.5" value="${l.hev}"></td>
+                <td class="col-he">${gerarSelObra(`heo_${i}`, l.heo)}</td></tr>`;
         });
         document.getElementById('corpo_hoje').innerHTML = html;
         pontoEditado = false;
@@ -404,12 +425,12 @@
         while(d <= df) { dias.push(new Date(d)); d.setDate(d.getDate()+1); }
 
         let h = `<table id="tabela_final"><thead><tr><th class="col-nome">DIARISTA</th>`;
-        dias.forEach(dia => h += `<th colspan="4">${dia.getDate()}/${dia.getMonth()+1}</th>`);
+        dias.forEach(dia => h += `<th colspan="4">${dia.getDate()}/${dia.getMonth()+1}<span class="dia-sem">${DIAS_SEMANA[dia.getDay()]}</span></th>`);
         h += `<th class="total-final">TOTAL R$</th></tr><tr><th class="col-nome"></th>`;
-        dias.forEach(() => h += `<th>M</th><th>T</th><th>HE</th><th>OB</th>`);
+        dias.forEach(() => h += `<th>M</th><th>T</th><th class="th-he">HE</th><th class="th-he">OB</th>`);
         h += `<th></th></tr></thead><tbody>`;
 
-        db.funcionarios.forEach((f) => {
+        funcionariosAtivos().forEach((f) => {
             let sD = 0, vHE = 0;
             h += `<tr><td class="col-nome">${f.nome}</td>`;
             dias.forEach(dia => {
@@ -421,8 +442,8 @@
                 
                 h += `<td><input class="input-mini r-inp" data-q="${qId}" data-d="${dt}" data-f="${f.id}" data-field="m" value="${l.m}"></td>
                       <td><input class="input-mini r-inp" data-q="${qId}" data-d="${dt}" data-f="${f.id}" data-field="t" value="${l.t}"></td>
-                      <td><input class="input-mini r-inp" data-q="${qId}" data-d="${dt}" data-f="${f.id}" data-field="hev" value="${l.hev}"></td>
-                      <td><input class="input-mini r-inp" data-q="${qId}" data-d="${dt}" data-f="${f.id}" data-field="heo" value="${l.heo}"></td>`;
+                      <td class="col-he"><input class="input-mini r-inp" data-q="${qId}" data-d="${dt}" data-f="${f.id}" data-field="hev" value="${l.hev}"></td>
+                      <td class="col-he"><input class="input-mini r-inp" data-q="${qId}" data-d="${dt}" data-f="${f.id}" data-field="heo" value="${l.heo}"></td>`;
             });
             h += `<td class="total-final">R$ ${((sD * (f.valor || 0)) + vHE).toFixed(2)}</td></tr>`;
         });
@@ -462,7 +483,7 @@
         const map = { funcionarios:['f_id','f'], obras:['o_id','o'], quinzenas:['q_id','q'] };
         let idVal = document.getElementById(map[tipo][0]).value;
         let obj = { id: idVal || Date.now() };
-        if(tipo==='funcionarios'){ obj.nome=document.getElementById('f_nome').value; obj.pix=document.getElementById('f_pix').value; obj.valor=document.getElementById('f_valor').value; }
+        if(tipo==='funcionarios'){ obj.nome=document.getElementById('f_nome').value; obj.pix=document.getElementById('f_pix').value; obj.valor=document.getElementById('f_valor').value; obj.ativo=document.getElementById('f_ativo').checked; }
         else if(tipo==='obras'){ obj.nome=document.getElementById('o_nome').value; obj.sigla=document.getElementById('o_sigla').value; }
         else { obj.nome=document.getElementById('q_nome').value; obj.inicio=document.getElementById('q_ini').value; obj.fim=document.getElementById('q_fim').value; }
         let list = db[tipo];
@@ -474,9 +495,18 @@
         preencherSelects();
     }
 
+    // Liga/desliga o diarista direto na lista
+    function alternarAtivo(id, ativo) {
+        const f = db.funcionarios.find(x => x.id == id);
+        if(!f) return;
+        f.ativo = ativo;
+        gravarLista('funcionarios');
+        renderTabelasCadastros();
+    }
+
     function renderTabelasCadastros() {
         const btn = (t, id) => `<button class="btn-tabela" style="background:var(--warning)" onclick="carregarEdicao('${t}',${id})">E</button><button class="btn-tabela" style="background:var(--danger)" onclick="excluir('${t}',${id})">X</button>`;
-        document.getElementById('lista_f_tab').innerHTML = `<table><tr><th>Nome</th><th>PIX</th><th>R$</th><th>Ações</th></tr>` + db.funcionarios.map(f => `<tr><td>${f.nome}</td><td>${f.pix}</td><td>${f.valor}</td><td>${btn('f',f.id)}</td></tr>`).join('') + `</table>`;
+        document.getElementById('lista_f_tab').innerHTML = `<table><tr><th>Ativo</th><th>Nome</th><th>PIX</th><th>R$</th><th>Ações</th></tr>` + db.funcionarios.map(f => `<tr style="${estaAtivo(f) ? '' : 'opacity:0.55;'}"><td><input type="checkbox" ${estaAtivo(f) ? 'checked' : ''} onchange="alternarAtivo(${f.id}, this.checked)"></td><td>${f.nome}</td><td>${f.pix}</td><td>${f.valor}</td><td>${btn('f',f.id)}</td></tr>`).join('') + `</table>`;
         document.getElementById('lista_o_tab').innerHTML = `<table><tr><th>Nome</th><th>Sigla</th><th>Ações</th></tr>` + db.obras.map(o => `<tr><td>${o.nome || ''}</td><td>${o.sigla}</td><td>${btn('o',o.id)}</td></tr>`).join('') + `</table>`;
         document.getElementById('lista_q_tab').innerHTML = `<table><tr><th>Quinzena</th><th>Período</th><th>Ações</th></tr>` + db.quinzenas.map(q => `<tr><td>${q.nome}</td><td>${q.inicio} / ${q.fim}</td><td>${btn('q',q.id)}</td></tr>`).join('') + `</table>`;
     }
@@ -484,14 +514,52 @@
     function carregarEdicao(t, id) {
         const tipos = { f: 'funcionarios', o: 'obras', q: 'quinzenas' };
         const item = db[tipos[t]].find(x => x.id == id);
-        if(t==='f'){ document.getElementById('f_id').value=item.id; document.getElementById('f_nome').value=item.nome; document.getElementById('f_pix').value=item.pix; document.getElementById('f_valor').value=item.valor; }
+        if(t==='f'){ document.getElementById('f_id').value=item.id; document.getElementById('f_nome').value=item.nome; document.getElementById('f_pix').value=item.pix; document.getElementById('f_valor').value=item.valor; document.getElementById('f_ativo').checked = estaAtivo(item); }
         if(t==='o'){ document.getElementById('o_id').value=item.id; document.getElementById('o_nome').value=item.nome; document.getElementById('o_sigla').value=item.sigla; }
         if(t==='q'){ document.getElementById('q_id').value=item.id; document.getElementById('q_nome').value=item.nome; document.getElementById('q_ini').value=item.inicio; document.getElementById('q_fim').value=item.fim; }
     }
 
+    // Diárias lançadas para um funcionário nas quinzenas que contêm a data de hoje
+    // (se hoje não cai em nenhuma quinzena, usa a quinzena selecionada na aba Ponto)
+    function diariasNaQuinzenaAtual(fId) {
+        const hoje = getDataLocalISO();
+        let quinzenas = db.quinzenas.filter(q => hoje >= q.inicio && hoje <= q.fim);
+        if(!quinzenas.length) {
+            const sel = document.getElementById('sel_q_ativa').value;
+            quinzenas = db.quinzenas.filter(q => q.id == sel);
+        }
+        let periodos = 0, nomes = [];
+        quinzenas.forEach(q => {
+            let p = 0;
+            Object.values(db.lancamentos[q.id] || {}).forEach(dia => {
+                const l = dia[fId];
+                if(!l) return;
+                if(l.m) p++;
+                if(l.t) p++;
+                if(l.hev) p += 0; // hora extra não conta como diária, mas o registro existe
+            });
+            const temLancamento = Object.values(db.lancamentos[q.id] || {}).some(dia => {
+                const l = dia[fId];
+                return l && (l.m || l.t || l.hev || l.heo);
+            });
+            if(temLancamento) { periodos += p; nomes.push(q.nome); }
+        });
+        return { achou: nomes.length > 0, diarias: periodos / 2, quinzenas: nomes };
+    }
+
     function excluir(t, id) {
-        if(confirm("Deseja realmente excluir este registro?")){
-            const tipos = { f: 'f', o: 'o', q: 'q' };
+        let msg = "Deseja realmente excluir este registro?";
+        if(t === 'f') {
+            const f = db.funcionarios.find(x => x.id == id);
+            const r = diariasNaQuinzenaAtual(id);
+            if(f && r.achou) {
+                msg = `⚠️ ATENÇÃO: ${f.nome} tem lançamentos na quinzena atual (${r.quinzenas.join(', ')}), somando ${r.diarias} diária(s).\n\n` +
+                      `Se excluir, ele sai dos relatórios e o valor some do total por obra e do fechamento.\n\n` +
+                      `Dica: para só tirá-lo das telas de Ponto e Geral, desmarque "Ativo" em vez de excluir.\n\n` +
+                      `Excluir mesmo assim?`;
+            }
+        }
+        if(confirm(msg)){
             const tipoDb = { f: 'funcionarios', o: 'obras', q: 'quinzenas' };
             db[tipoDb[t]] = db[tipoDb[t]].filter(x => x.id != id);
             gravarLista(tipoDb[t]);
@@ -531,8 +599,12 @@
                 if(l.hev && l.heo) resumo[l.heo] = (resumo[l.heo] || 0) + calcularValorHE(f.valor, l.hev);
             }
         });
-        let html = "";
-        for(let obra in resumo) html += `<div class="card-obra"><span><strong>${nomeDaObra(obra)}</strong></span> <span>R$ ${resumo[obra].toFixed(2)}</span></div>`;
+        let html = "", totalGeral = 0;
+        for(let obra in resumo) {
+            totalGeral += resumo[obra];
+            html += `<div class="card-obra"><span><strong>${nomeDaObra(obra)}</strong></span> <span>R$ ${resumo[obra].toFixed(2)}</span></div>`;
+        }
+        if(html) html += `<div class="card-obra card-total"><span><strong>TOTAL GERAL</strong></span> <span><strong>R$ ${totalGeral.toFixed(2)}</strong></span></div>`;
         document.getElementById('container_resumo_obra').innerHTML = html || "Sem lançamentos nesta quinzena.";
     }
 
@@ -540,7 +612,7 @@
         const qId = document.getElementById('sel_rel_q').value;
         const q = db.quinzenas.find(x => x.id == qId);
         let msg = `*DELTA ENGENHARIA - FECHAMENTO*\n*Período: ${q.nome}*\n\n`;
-        db.funcionarios.forEach((f) => {
+        funcionariosAtivos().forEach((f) => {
             let sD = 0, vHE = 0;
             Object.values(db.lancamentos[qId] || {}).forEach(dia => {
                 const l = dia[f.id]; if(l){ sD += (l.m?0.5:0) + (l.t?0.5:0); vHE += calcularValorHE(f.valor, l.hev); }
@@ -589,7 +661,7 @@
         });
 
         const ws_data = [l1, l2];
-        db.funcionarios.forEach(f => {
+        funcionariosAtivos().forEach(f => {
             const row = novaLinha();
             row[0] = f.nome;
             const valor = parseFloat(f.valor) || 0;
