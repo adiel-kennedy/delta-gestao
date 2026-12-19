@@ -61,6 +61,13 @@
         .tab-fin { font-size: 11px; }
         .tab-fin td.val { text-align: right; white-space: nowrap; }
         .neg { color: var(--danger) !important; }
+        .alert-fechada { display: none; background: #8e44ad; color: white; padding: 10px; border-radius: 6px; text-align: center; margin: 10px 0; font-weight: bold; font-size: 13px; }
+        .avisos { margin: 10px 0; border: 1px solid #f5c26b; background: #fff8e6; border-radius: 6px; padding: 8px 12px; font-size: 12px; }
+        .avisos summary { cursor: pointer; font-weight: bold; color: #b9770e; }
+        .avisos ul { margin: 8px 0 0 0; padding-left: 18px; }
+        .avisos li { margin-bottom: 4px; }
+        .avisos.ok { border-color: #a9dfbf; background: #eafaf1; color: #1e8449; font-weight: bold; }
+        .barra-fechar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
         .modal-fundo { display: none; position: fixed; inset: 0; z-index: 9000; background: rgba(0,0,0,0.55); align-items: center; justify-content: center; padding: 15px; }
         .modal-caixa { background: #fff; border-radius: 10px; width: 100%; max-width: 420px; max-height: 90vh; overflow-y: auto; padding: 18px; box-sizing: border-box; }
         
@@ -94,6 +101,7 @@
 
 <div id="pagePonto" class="page active">
     <div id="alerta_data" class="alert-data">⚠️ HOJE FORA DO PERÍODO DA QUINZENA</div>
+    <div id="alerta_fechada_ponto" class="alert-fechada">&#128274; QUINZENA FECHADA: lançamentos travados (reabra no Financeiro para editar)</div>
     <label>Quinzena Ativa:</label>
     <select id="sel_q_ativa" onchange="verificarDataQuinzena(); atualizarPontoHoje();"></select>
     <div id="header_hoje" style="text-align: center; font-weight: bold; margin: 10px 0; color: var(--accent); border: 1px solid #eee; padding: 5px;"></div>
@@ -103,12 +111,14 @@
             <tbody id="corpo_hoje"></tbody>
         </table>
     </div>
-    <button class="btn-save" onclick="salvarPontoHoje()">💾 SALVAR REGISTRO DIÁRIO</button>
+    <button id="btn_salvar_ponto" class="btn-save" onclick="salvarPontoHoje()">💾 SALVAR REGISTRO DIÁRIO</button>
 </div>
 
 <div id="pageRelatorios" class="page">
     <label>Período de Fechamento:</label>
     <select id="sel_rel_q" onchange="renderRelatorio()"></select>
+    <div id="alerta_fechada_rel" class="alert-fechada">&#128274; QUINZENA FECHADA: edição travada (reabra no Financeiro para editar)</div>
+    <div id="avisos_rel"></div>
     <div id="container_relatorio" style="overflow-x: auto; margin-top: 10px;"></div>
     <button id="btn_salvar_edicao" class="btn-save" style="display:none; background: var(--accent);" onclick="salvarAlteracoesRelatorio()">📝 SALVAR ALTERAÇÕES NA TABELA</button>
     <button class="btn-save" style="background:var(--whatsapp); margin-top:15px;" onclick="enviarWhatsApp()">💬 ENVIAR RESUMO POR WHATSAPP</button>
@@ -126,6 +136,11 @@
     <h2>Financeiro</h2>
     <label>Selecione o Período:</label>
     <select id="sel_fin_q" onchange="renderFinanceiro()"></select>
+    <div class="barra-fechar">
+        <label class="check-ativo" style="margin:0;"><input type="checkbox" id="chk_fechar_q" onchange="alternarFechamento(this.checked)"> &#128274; Fechar quinzena</label>
+        <span id="fin_status_fech" style="font-size:12px; color:#555;"></span>
+    </div>
+    <div id="avisos_fin"></div>
     <div id="container_financeiro" style="overflow-x: auto; margin-top: 15px;"></div>
 </div>
 
@@ -137,9 +152,9 @@
             <thead><tr><th>DATA</th><th>VALOR R$</th><th></th></tr></thead>
             <tbody id="adv_corpo"></tbody>
         </table>
-        <button class="btn-save" style="background: var(--accent); margin-top: 10px;" onclick="adicionarLinhaAdv()">+ ADICIONAR ADIANTAMENTO</button>
+        <button id="adv_btn_add" class="btn-save" style="background: var(--accent); margin-top: 10px;" onclick="adicionarLinhaAdv()">+ ADICIONAR ADIANTAMENTO</button>
         <div id="adv_total" style="margin: 12px 0 4px 0; font-weight: bold; text-align: right;"></div>
-        <button class="btn-save" onclick="salvarAdiantamentos()">💾 SALVAR</button>
+        <button id="adv_btn_salvar" class="btn-save" onclick="salvarAdiantamentos()">💾 SALVAR</button>
         <button class="btn-save" style="background: #7f8c8d;" onclick="fecharAdiantamento()">FECHAR</button>
     </div>
 </div>
@@ -197,7 +212,7 @@
     <button class="btn-save" style="background:var(--danger)" onclick="sair()">🚪 SAIR</button>
 </div>
 
-<footer>Delta Engenharia - Gestão v3.1<span id="status_sync"></span></footer>
+<footer>Delta Engenharia - Gestão v3.2<span id="status_sync"></span></footer>
 
 <script>
     // ===== CONFIGURAÇÃO DO FIREBASE =====
@@ -409,6 +424,7 @@
         const qId = document.getElementById('sel_q_ativa').value;
         const dtLocal = getDataLocalISO();
         if(!qId) return alert("Selecione uma quinzena ativa!");
+        if(quinzenaFechada(qId)) return alert("Esta quinzena está FECHADA. Reabra no Financeiro para editar.");
         
         db.lancamentos[qId] = db.lancamentos[qId] || {};
         // Parte dos registros já existentes do dia, para não apagar os de diaristas inativos
@@ -445,13 +461,18 @@
         funcionariosAtivos().forEach((f, i) => {
             const l = hojeSalvo[f.id] || {m:'', t:'', hev:'', heo:''};
             
-            html += `<tr><td class="col-nome">${f.nome}<br><small>R$ ${f.valor}</small></td>
+            html += `<tr><td class="col-nome">${f.nome}<br><small>R$ ${valorDiaria(f, qId)}</small></td>
                 <td>${gerarSelObra(`m_${i}`, l.m)}</td>
                 <td>${gerarSelObra(`t_${i}`, l.t)}</td>
                 <td class="col-he"><input type="number" class="input-mini" id="hev_${i}" step="0.5" value="${l.hev}"></td>
                 <td class="col-he">${gerarSelObra(`heo_${i}`, l.heo)}</td></tr>`;
         });
         document.getElementById('corpo_hoje').innerHTML = html;
+        const fechadaP = quinzenaFechada(qId);
+        document.getElementById('alerta_fechada_ponto').style.display = fechadaP ? 'block' : 'none';
+        document.querySelectorAll('#corpo_hoje select, #corpo_hoje input').forEach(e => e.disabled = fechadaP);
+        document.getElementById('btn_salvar_ponto').disabled = fechadaP;
+        document.getElementById('btn_salvar_ponto').style.opacity = fechadaP ? '0.5' : '1';
         pontoEditado = false;
     }
 
@@ -482,27 +503,33 @@
 
         funcionariosDoPeriodo(qId).forEach((f) => {
             let sD = 0, vHE = 0;
+            const valorF = valorDiaria(f, qId);
             h += `<tr><td class="col-nome">${nomeComStatus(f)}</td>`;
             dias.forEach(dia => {
                 const dt = `${dia.getFullYear()}-${String(dia.getMonth() + 1).padStart(2, '0')}-${String(dia.getDate()).padStart(2, '0')}`;
                 const l = db.lancamentos[qId]?.[dt]?.[f.id] || {m:'', t:'', hev:'', heo:''};
                 
                 sD += (l.m?0.5:0) + (l.t?0.5:0);
-                vHE += calcularValorHE(f.valor, l.hev);
+                vHE += calcularValorHE(valorF, l.hev);
                 
                 h += `<td><input class="input-mini r-inp" data-q="${qId}" data-d="${dt}" data-f="${f.id}" data-field="m" value="${l.m}"></td>
                       <td><input class="input-mini r-inp" data-q="${qId}" data-d="${dt}" data-f="${f.id}" data-field="t" value="${l.t}"></td>
                       <td class="col-he"><input class="input-mini r-inp" data-q="${qId}" data-d="${dt}" data-f="${f.id}" data-field="hev" value="${l.hev}"></td>
                       <td class="col-he"><input class="input-mini r-inp" data-q="${qId}" data-d="${dt}" data-f="${f.id}" data-field="heo" value="${l.heo}"></td>`;
             });
-            h += `<td class="total-final">R$ ${((sD * (f.valor || 0)) + vHE).toFixed(2)}</td></tr>`;
+            h += `<td class="total-final">R$ ${((sD * valorF) + vHE).toFixed(2)}</td></tr>`;
         });
         document.getElementById('container_relatorio').innerHTML = h + `</tbody></table>`;
-        document.getElementById('btn_salvar_edicao').style.display = 'block';
+        const fechadaR = !!q.fechada;
+        if(fechadaR) document.querySelectorAll('#container_relatorio input').forEach(i => i.disabled = true);
+        document.getElementById('btn_salvar_edicao').style.display = fechadaR ? 'none' : 'block';
+        document.getElementById('alerta_fechada_rel').style.display = fechadaR ? 'block' : 'none';
+        document.getElementById('avisos_rel').innerHTML = htmlAvisos(qId);
         relEditado = false;
     }
 
     function salvarAlteracoesRelatorio() {
+        if(quinzenaFechada(document.getElementById('sel_rel_q').value)) return alert("Esta quinzena está FECHADA. Reabra no Financeiro para editar.");
         const grav = {};
         document.querySelectorAll('.r-inp').forEach(inp => {
             const { q, d, f, field } = inp.dataset;
@@ -538,6 +565,24 @@
         else { obj.nome=document.getElementById('q_nome').value; obj.inicio=document.getElementById('q_ini').value; obj.fim=document.getElementById('q_fim').value; }
         let list = db[tipo];
         let idx = list.findIndex(x => x.id == obj.id);
+        // Quinzena: preserva o fechamento e os valores congelados ao editar nome/datas
+        if(idx !== -1 && tipo === 'quinzenas') obj = Object.assign({}, list[idx], obj);
+        // Diarista: ao reajustar a diária, as quinzenas já encerradas mantêm o valor antigo
+        if(idx !== -1 && tipo === 'funcionarios') {
+            const antigo = list[idx];
+            if((parseFloat(antigo.valor) || 0) !== (parseFloat(obj.valor) || 0)) {
+                const encerradas = db.quinzenas.filter(q => q.fim < getDataLocalISO());
+                const aviso = `Alterar a diária de ${antigo.nome} de R$ ${antigo.valor} para R$ ${obj.valor}?\n\n` +
+                    (encerradas.length ? `As ${encerradas.length} quinzena(s) já encerradas continuam com o valor antigo (R$ ${antigo.valor}).\n` : '') +
+                    `A quinzena atual e as próximas passam a usar o valor novo.`;
+                if(!confirm(aviso)) return;
+                encerradas.forEach(q => {
+                    q.valores = q.valores || {};
+                    if(q.valores[antigo.id] === undefined) q.valores[antigo.id] = parseFloat(antigo.valor) || 0;
+                });
+                if(encerradas.length) gravarLista('quinzenas');
+            }
+        }
         if(idx===-1) list.push(obj); else list[idx]=obj;
         gravarLista(tipo);
         limparFormulario(tipo);
@@ -558,7 +603,7 @@
         const btn = (t, id) => `<button class="btn-tabela" style="background:var(--warning)" onclick="carregarEdicao('${t}',${id})">E</button><button class="btn-tabela" style="background:var(--danger)" onclick="excluir('${t}',${id})">X</button>`;
         document.getElementById('lista_f_tab').innerHTML = `<table><tr><th>Ativo</th><th>Nome</th><th>PIX</th><th>R$</th><th>Ações</th></tr>` + db.funcionarios.map(f => `<tr style="${estaAtivo(f) ? '' : 'opacity:0.55;'}"><td><input type="checkbox" ${estaAtivo(f) ? 'checked' : ''} onchange="alternarAtivo(${f.id}, this.checked)"></td><td>${f.nome}</td><td>${f.pix}</td><td>${f.valor}</td><td>${btn('f',f.id)}</td></tr>`).join('') + `</table>`;
         document.getElementById('lista_o_tab').innerHTML = `<table><tr><th>Nome</th><th>Sigla</th><th>Ações</th></tr>` + db.obras.map(o => `<tr><td>${o.nome || ''}</td><td>${o.sigla}</td><td>${btn('o',o.id)}</td></tr>`).join('') + `</table>`;
-        document.getElementById('lista_q_tab').innerHTML = `<table><tr><th>Quinzena</th><th>Período</th><th>Ações</th></tr>` + db.quinzenas.map(q => `<tr><td>${q.nome}</td><td>${q.inicio} / ${q.fim}</td><td>${btn('q',q.id)}</td></tr>`).join('') + `</table>`;
+        document.getElementById('lista_q_tab').innerHTML = `<table><tr><th>Quinzena</th><th>Período</th><th>Ações</th></tr>` + db.quinzenas.map(q => `<tr><td>${q.fechada ? '&#128274; ' : ''}${q.nome}</td><td>${q.inicio} / ${q.fim}</td><td>${btn('q',q.id)}</td></tr>`).join('') + `</table>`;
     }
 
     function carregarEdicao(t, id) {
@@ -599,6 +644,7 @@
 
     function excluir(t, id) {
         let msg = "Deseja realmente excluir este registro?";
+        if(t === 'q' && quinzenaFechada(id)) return alert("Esta quinzena está FECHADA. Reabra no Financeiro antes de excluir.");
         if(t === 'f') {
             const f = db.funcionarios.find(x => x.id == id);
             const r = diariasNaQuinzenaAtual(id);
@@ -624,7 +670,7 @@
             const valAnterior = s.value;
             s.innerHTML = db.quinzenas.map(q => {
                 let sel = (dtLocal >= q.inicio && dtLocal <= q.fim) ? "selected" : "";
-                return `<option value="${q.id}" ${sel}>${q.nome}</option>`;
+                return `<option value="${q.id}" ${sel}>${q.fechada ? '&#128274; ' : ''}${q.nome}</option>`;
             }).join('');
             if(valAnterior) s.value = valAnterior;
         });
@@ -644,9 +690,10 @@
                 const l = dia[fId];
                 const f = db.funcionarios.find(x => x.id == fId);
                 if(!f) continue;
-                if(l.m) resumo[l.m] = (resumo[l.m] || 0) + (f.valor/2);
-                if(l.t) resumo[l.t] = (resumo[l.t] || 0) + (f.valor/2);
-                if(l.hev && l.heo) resumo[l.heo] = (resumo[l.heo] || 0) + calcularValorHE(f.valor, l.hev);
+                const v = valorDiaria(f, qId);
+                if(l.m) resumo[l.m] = (resumo[l.m] || 0) + (v/2);
+                if(l.t) resumo[l.t] = (resumo[l.t] || 0) + (v/2);
+                if(l.hev && l.heo) resumo[l.heo] = (resumo[l.heo] || 0) + calcularValorHE(v, l.hev);
             }
         });
         let html = "", totalGeral = 0;
@@ -656,6 +703,119 @@
         }
         if(html) html += `<div class="card-obra card-total"><span><strong>TOTAL GERAL</strong></span> <span><strong>R$ ${totalGeral.toFixed(2)}</strong></span></div>`;
         document.getElementById('container_resumo_obra').innerHTML = html || "Sem lançamentos nesta quinzena.";
+    }
+
+    // ---------- Fechamento da quinzena, valores congelados e avisos ----------
+    function dataBR(iso) {
+        if(!iso) return '';
+        const [a, m, d] = String(iso).split('-');
+        return `${d}/${m}/${a}`;
+    }
+    function quinzenaFechada(qId) {
+        const q = db.quinzenas.find(x => x.id == qId);
+        return !!(q && q.fechada);
+    }
+    // Valor da diária usado na quinzena: o valor congelado, se houver, senão o do cadastro
+    function valorDiaria(f, qId) {
+        const q = db.quinzenas.find(x => x.id == qId);
+        const congelado = (q && q.valores) ? q.valores[f.id] : undefined;
+        return (congelado !== undefined && congelado !== null) ? (parseFloat(congelado) || 0) : (parseFloat(f.valor) || 0);
+    }
+    function congelarValoresNaQuinzena(q) {
+        q.valores = q.valores || {};
+        db.funcionarios.forEach(f => { if(q.valores[f.id] === undefined) q.valores[f.id] = parseFloat(f.valor) || 0; });
+    }
+    function alternarFechamento(marcar) {
+        const qId = document.getElementById('sel_fin_q').value;
+        const q = db.quinzenas.find(x => x.id == qId);
+        if(!q) return;
+        if(marcar) {
+            const avisos = verificarInconsistencias(qId);
+            let msg = `Fechar a quinzena "${q.nome}"?\n\nPonto, Geral e adiantamentos ficam travados e os valores das diárias são congelados.`;
+            if(avisos.length) msg = `⚠️ Há ${avisos.length} aviso(s) de inconsistência nesta quinzena (veja a lista na tela).\n\n` + msg + `\n\nFechar mesmo assim?`;
+            if(!confirm(msg)) return renderFinanceiro();
+            q.fechada = true;
+            q.fechadaEm = getDataLocalISO();
+            congelarValoresNaQuinzena(q);
+        } else {
+            if(!confirm(`Reabrir a quinzena "${q.nome}"?\n\nPonto, Geral e adiantamentos voltam a ser editáveis (os valores de diária congelados são mantidos).`)) return renderFinanceiro();
+            q.fechada = false;
+            q.fechadaEm = '';
+        }
+        gravarLista('quinzenas');
+        renderFinanceiro();
+    }
+
+    // Lista de inconsistências da quinzena (com base nos dados salvos)
+    function verificarInconsistencias(qId) {
+        const q = db.quinzenas.find(x => x.id == qId);
+        const avisos = [];
+        if(!q) return avisos;
+        const lanc = db.lancamentos[qId] || {};
+        const dias = Object.keys(lanc).sort();
+        const siglas = new Set(db.obras.map(o => o.sigla));
+        const curto = iso => iso.slice(8) + '/' + iso.slice(5, 7);
+
+        funcionariosDoPeriodo(qId).forEach(f => {
+            const g = { soManha: [], soTarde: [], heSemObra: [], obraSemHe: [], obraInvalida: [], foraPeriodo: [] };
+            let temAlgo = false;
+            dias.forEach(dt => {
+                const l = lanc[dt] && lanc[dt][f.id];
+                if(!l) return;
+                const m = String(l.m || '').trim(), t = String(l.t || '').trim();
+                const hev = String(l.hev || '').trim(), heo = String(l.heo || '').trim();
+                const he = parseFloat(hev.replace(',', '.'));
+                const temHE = !isNaN(he) && he !== 0;
+                if(!(m || t || hev || heo)) return;
+                temAlgo = true;
+                if(dt < q.inicio || dt > q.fim) g.foraPeriodo.push(curto(dt));
+                if(m && !t) g.soManha.push(curto(dt));
+                if(t && !m) g.soTarde.push(curto(dt));
+                if(temHE && !heo) g.heSemObra.push(curto(dt));
+                if(heo && !temHE) g.obraSemHe.push(curto(dt));
+                [m, t, heo].forEach(sg => { if(sg && !siglas.has(sg)) g.obraInvalida.push(`${curto(dt)} (${sg})`); });
+            });
+            const nome = nomeComStatus(f);
+            if(estaAtivo(f) && !temAlgo) avisos.push(`<strong>${nome}</strong>: nenhum lançamento nesta quinzena.`);
+            if(g.soManha.length) avisos.push(`<strong>${nome}</strong>: manhã preenchida e tarde vazia em ${g.soManha.join(', ')}.`);
+            if(g.soTarde.length) avisos.push(`<strong>${nome}</strong>: tarde preenchida e manhã vazia em ${g.soTarde.join(', ')}.`);
+            if(g.heSemObra.length) avisos.push(`<strong>${nome}</strong>: hora extra sem obra da HE em ${g.heSemObra.join(', ')}.`);
+            if(g.obraSemHe.length) avisos.push(`<strong>${nome}</strong>: obra da HE preenchida sem horas em ${g.obraSemHe.join(', ')}.`);
+            if(g.obraInvalida.length) avisos.push(`<strong>${nome}</strong>: sigla de obra não cadastrada em ${g.obraInvalida.join(', ')}.`);
+            if(g.foraPeriodo.length) avisos.push(`<strong>${nome}</strong>: lançamento em data fora do período da quinzena (${g.foraPeriodo.join(', ')}); entra no Por Obra e no Financeiro, mas não aparece na tabela Geral.`);
+        });
+        return avisos;
+    }
+    function htmlAvisos(qId) {
+        if(!qId) return '';
+        const av = verificarInconsistencias(qId);
+        if(!av.length) return `<div class="avisos ok">&#9989; Nenhuma inconsistência encontrada nesta quinzena.</div>`;
+        return `<details class="avisos" open><summary>&#9888;&#65039; ${av.length} aviso(s) de inconsistência <span style="font-weight:normal; color:#777;">(com base nos dados salvos)</span></summary><ul>${av.map(a => `<li>${a}</li>`).join('')}</ul></details>`;
+    }
+
+    // Resumo de uma pessoa só para enviar por WhatsApp
+    function enviarResumoIndividual(fId) {
+        const qId = document.getElementById('sel_fin_q').value;
+        const f = db.funcionarios.find(x => x.id == fId);
+        const q = db.quinzenas.find(x => x.id == qId);
+        if(!f || !q) return;
+        const r = resumoFinanceiro(f, qId);
+        const adiant = listaAdiantamentos(qId, f.id);
+        let msg = `*DELTA ENGENHARIA - RESUMO INDIVIDUAL*\n*Período: ${q.nome}* (${dataBR(q.inicio)} a ${dataBR(q.fim)})\n\n`;
+        msg += `${EMO.pessoa} *${nomeComStatus(f)}*\n\n`;
+        msg += `Valor da diária: ${dinheiro(r.valor)}\n`;
+        msg += `Diárias: ${r.diarias} = ${dinheiro(r.diarias * r.valor)}\n`;
+        msg += `Horas extras: ${+r.horas.toFixed(2)} h = ${dinheiro(r.valorHE)}\n`;
+        msg += `*Total a receber: ${dinheiro(r.total)}*\n\n`;
+        if(adiant.length) {
+            msg += `Adiantamentos:\n`;
+            adiant.forEach(a => { msg += `- ${dataBR(a.data)}: ${dinheiro(parseFloat(a.valor) || 0)}\n`; });
+            msg += `Total de adiantamentos: ${dinheiro(r.adiant)}\n\n`;
+        } else {
+            msg += `Adiantamentos: ${dinheiro(0)}\n\n`;
+        }
+        msg += `*VALOR FINAL: ${dinheiro(r.final)}*\n${EMO.chave} PIX: ${f.pix}`;
+        window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`);
     }
 
     // ---------- Financeiro e adiantamentos ----------
@@ -683,22 +843,27 @@
             const he = parseFloat(String(l.hev || '').replace(',', '.'));
             if(!isNaN(he)) horas += he;
         });
-        const valor = parseFloat(f.valor) || 0;
+        const valor = valorDiaria(f, qId);
         const diarias = periodos / 2;
-        const total = (diarias * valor) + calcularValorHE(valor, horas);
+        const valorHE = calcularValorHE(valor, horas);
+        const total = (diarias * valor) + valorHE;
         const adiant = totalAdiantamentos(qId, f.id);
-        return { valor, diarias, horas, total, adiant, final: total - adiant };
+        return { valor, diarias, horas, valorHE, total, adiant, final: total - adiant };
     }
 
     function renderFinanceiro() {
         const qId = document.getElementById('sel_fin_q').value;
         const cont = document.getElementById('container_financeiro');
         if(!qId) { cont.innerHTML = "Cadastre uma quinzena para ver o financeiro."; return; }
+        const qSel = db.quinzenas.find(x => x.id == qId);
+        document.getElementById('chk_fechar_q').checked = !!(qSel && qSel.fechada);
+        document.getElementById('fin_status_fech').innerText = (qSel && qSel.fechada) ? ('Fechada em ' + dataBR(qSel.fechadaEm)) : 'Aberta';
+        document.getElementById('avisos_fin').innerHTML = htmlAvisos(qId);
         const ativos = funcionariosDoPeriodo(qId);
         if(!ativos.length) { cont.innerHTML = "Nenhum diarista com lançamentos neste período."; return; }
 
         const T = { diarias: 0, horas: 0, adiant: 0, total: 0, final: 0 };
-        let h = `<table class="tab-fin"><thead><tr><th class="col-nome">DIARISTA</th><th>VALOR DIÁRIA</th><th>DIÁRIAS</th><th>HORAS EXTRAS</th><th>ADIANTAMENTO</th><th></th><th>TOTAL A RECEBER</th><th class="total-final">VALOR FINAL</th></tr></thead><tbody>`;
+        let h = `<table class="tab-fin"><thead><tr><th class="col-nome">DIARISTA</th><th>VALOR DIÁRIA</th><th>DIÁRIAS</th><th>HORAS EXTRAS</th><th>ADIANTAMENTO</th><th></th><th>TOTAL A RECEBER</th><th class="total-final">VALOR FINAL</th><th></th></tr></thead><tbody>`;
         ativos.forEach(f => {
             const r = resumoFinanceiro(f, qId);
             T.diarias += r.diarias; T.horas += r.horas; T.adiant += r.adiant; T.total += r.total; T.final += r.final;
@@ -709,13 +874,14 @@
                 <td class="val">${dinheiro(r.adiant)}</td>
                 <td><button class="btn-tabela" style="background:var(--accent)" onclick="abrirAdiantamento(${f.id})">ADIANTAMENTO</button></td>
                 <td class="val">${dinheiro(r.total)}</td>
-                <td class="val total-final ${r.final < 0 ? 'neg' : ''}">${dinheiro(r.final)}</td></tr>`;
+                <td class="val total-final ${r.final < 0 ? 'neg' : ''}">${dinheiro(r.final)}</td>
+                <td><button class="btn-tabela" style="background:var(--whatsapp)" onclick="enviarResumoIndividual(${f.id})">&#128172; WHATSAPP</button></td></tr>`;
         });
         h += `<tr style="font-weight:bold; background:#eee;"><td class="col-nome" style="background:#eee;">TOTAL</td><td></td>
             <td>${T.diarias}</td><td>${+T.horas.toFixed(2)}</td>
             <td class="val">${dinheiro(T.adiant)}</td><td></td>
             <td class="val">${dinheiro(T.total)}</td>
-            <td class="val ${T.final < 0 ? 'neg' : ''}">${dinheiro(T.final)}</td></tr>`;
+            <td class="val ${T.final < 0 ? 'neg' : ''}">${dinheiro(T.final)}</td><td></td></tr>`;
         cont.innerHTML = h + `</tbody></table>`;
     }
 
@@ -728,10 +894,14 @@
         if(!f || !q) return;
         advFuncId = f.id; advQId = qId;
         advLinhas = listaAdiantamentos(qId, f.id).map(a => ({ data: a.data, valor: a.valor }));
-        if(!advLinhas.length) advLinhas.push({ data: getDataLocalISO(), valor: '' });
+        if(!advLinhas.length && !q.fechada) advLinhas.push({ data: getDataLocalISO(), valor: '' });
         document.getElementById('adv_titulo').innerText = 'Adiantamentos - ' + f.nome;
-        document.getElementById('adv_sub').innerText = 'Período: ' + q.nome;
+        document.getElementById('adv_sub').innerText = 'Período: ' + q.nome + (q.fechada ? ' - FECHADA (somente leitura)' : '');
         renderLinhasAdv();
+        const soLeitura = !!q.fechada;
+        document.querySelectorAll('#adv_corpo input, #adv_corpo button').forEach(e => e.disabled = soLeitura);
+        document.getElementById('adv_btn_add').style.display = soLeitura ? 'none' : 'block';
+        document.getElementById('adv_btn_salvar').style.display = soLeitura ? 'none' : 'block';
         document.getElementById('modalAdiant').style.display = 'flex';
     }
     function fecharAdiantamento() { document.getElementById('modalAdiant').style.display = 'none'; }
@@ -765,6 +935,7 @@
         renderLinhasAdv();
     }
     function salvarAdiantamentos() {
+        if(quinzenaFechada(advQId)) return alert("Esta quinzena está FECHADA. Reabra no Financeiro para editar.");
         lerLinhasAdv();
         const validas = [];
         for(const a of advLinhas) {
@@ -786,10 +957,11 @@
         let msg = `*DELTA ENGENHARIA - FECHAMENTO*\n*Período: ${q.nome}*\n\n`;
         funcionariosDoPeriodo(qId).forEach((f) => {
             let sD = 0, vHE = 0;
+            const valorF = valorDiaria(f, qId);
             Object.values(db.lancamentos[qId] || {}).forEach(dia => {
-                const l = dia[f.id]; if(l){ sD += (l.m?0.5:0) + (l.t?0.5:0); vHE += calcularValorHE(f.valor, l.hev); }
+                const l = dia[f.id]; if(l){ sD += (l.m?0.5:0) + (l.t?0.5:0); vHE += calcularValorHE(valorF, l.hev); }
             });
-            const totalF = (sD * f.valor) + vHE;
+            const totalF = (sD * valorF) + vHE;
             const adiantF = totalAdiantamentos(qId, f.id);
             msg += `${EMO.pessoa} *${nomeComStatus(f)}*\n${EMO.dinheiro} Total: R$ ${totalF.toFixed(2)}\nAdiantamentos: R$ ${adiantF.toFixed(2)}\n*Valor final: R$ ${(totalF - adiantF).toFixed(2)}*\n${EMO.chave} PIX: ${f.pix}\n\n`;
         });
@@ -838,7 +1010,7 @@
         funcionariosDoPeriodo(qId).forEach(f => {
             const row = novaLinha();
             row[0] = nomeComStatus(f);
-            const valor = parseFloat(f.valor) || 0;
+            const valor = valorDiaria(f, qId);
             let periodos = 0, diasHE = 0, horasHE = 0, vHE = 0;
 
             dias.forEach((dia, i) => {
