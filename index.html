@@ -56,6 +56,13 @@
         
         .card-obra { background: #fff; border-left: 5px solid var(--secondary); padding: 12px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 4px rgba(0,0,0,0.1); border-radius: 4px; }
         .card-total { background: var(--primary); color: #f1c40f; border-left: 5px solid #f1c40f; font-size: 16px; margin-top: 12px; }
+
+        /* Financeiro e janela de adiantamentos */
+        .tab-fin { font-size: 11px; }
+        .tab-fin td.val { text-align: right; white-space: nowrap; }
+        .neg { color: var(--danger) !important; }
+        .modal-fundo { display: none; position: fixed; inset: 0; z-index: 9000; background: rgba(0,0,0,0.55); align-items: center; justify-content: center; padding: 15px; }
+        .modal-caixa { background: #fff; border-radius: 10px; width: 100%; max-width: 420px; max-height: 90vh; overflow-y: auto; padding: 18px; box-sizing: border-box; }
         
         footer { position: fixed; bottom: 0; left: 0; width: 100%; background: #fff; text-align: center; padding: 10px 0; font-size: 10px; border-top: 1px solid #eee; }
     </style>
@@ -78,6 +85,7 @@
     <button onclick="showPage('pagePonto')">📅 PONTO</button>
     <button onclick="showPage('pageRelatorios')">📊 GERAL</button>
     <button onclick="showPage('pageResumoObra')">🏗️ POR OBRA</button>
+    <button onclick="showPage('pageFinanceiro')">💰 FINANCEIRO</button>
     <button onclick="showPage('pageQuinzenas')">🗓️ QUINZENAS</button>
     <button onclick="showPage('pageFunc')">👤 DIARISTAS</button>
     <button onclick="showPage('pageObras')">🚧 OBRAS</button>
@@ -112,6 +120,28 @@
     <label>Selecione o Período:</label>
     <select id="sel_resumo_q" onchange="renderResumoObra()"></select>
     <div id="container_resumo_obra" style="margin-top:15px;"></div>
+</div>
+
+<div id="pageFinanceiro" class="page">
+    <h2>Financeiro</h2>
+    <label>Selecione o Período:</label>
+    <select id="sel_fin_q" onchange="renderFinanceiro()"></select>
+    <div id="container_financeiro" style="overflow-x: auto; margin-top: 15px;"></div>
+</div>
+
+<div id="modalAdiant" class="modal-fundo">
+    <div class="modal-caixa">
+        <h3 id="adv_titulo" style="margin: 0 0 4px 0; color: var(--primary);"></h3>
+        <div id="adv_sub" style="font-size: 12px; color: #555;"></div>
+        <table>
+            <thead><tr><th>DATA</th><th>VALOR R$</th><th></th></tr></thead>
+            <tbody id="adv_corpo"></tbody>
+        </table>
+        <button class="btn-save" style="background: var(--accent); margin-top: 10px;" onclick="adicionarLinhaAdv()">+ ADICIONAR ADIANTAMENTO</button>
+        <div id="adv_total" style="margin: 12px 0 4px 0; font-weight: bold; text-align: right;"></div>
+        <button class="btn-save" onclick="salvarAdiantamentos()">💾 SALVAR</button>
+        <button class="btn-save" style="background: #7f8c8d;" onclick="fecharAdiantamento()">FECHAR</button>
+    </div>
 </div>
 
 <div id="pageQuinzenas" class="page">
@@ -167,7 +197,7 @@
     <button class="btn-save" style="background:var(--danger)" onclick="sair()">🚪 SAIR</button>
 </div>
 
-<footer>Delta Engenharia - Gestão v2.9<span id="status_sync"></span></footer>
+<footer>Delta Engenharia - Gestão v3.0<span id="status_sync"></span></footer>
 
 <script>
     // ===== CONFIGURAÇÃO DO FIREBASE =====
@@ -183,12 +213,14 @@
     // =====================================
 
     // Os dados agora ficam na nuvem (Firestore); aqui é só a cópia em memória.
-    let db = { funcionarios: [], obras: [], quinzenas: [], lancamentos: {} };
+    let db = { funcionarios: [], obras: [], quinzenas: [], lancamentos: {}, adiantamentos: {} };
     let fbAuth = null, fbDb = null;
     let pontoEditado = false, relEditado = false;
     let sincronizando = false, migracaoVerificada = false, ultimoAlertaErro = 0;
     const confirmadosPeloServidor = new Set();
 
+    // Emojis do WhatsApp escritos como código Unicode (evita aparecer "�" na mensagem)
+    const EMO = { pessoa: '\u{1F464}', dinheiro: '\u{1F4B0}', chave: '\u{1F511}' };
     const DIAS_SEMANA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 
     // Funcionário sem o campo "ativo" (cadastrado antes desta versão) conta como ativo
@@ -214,6 +246,7 @@
         const lote = fbDb.batch();
         ['funcionarios', 'obras', 'quinzenas'].forEach(t =>
             lote.set(fbDb.collection('cadastros').doc(t), { itens: d[t] || [] }));
+        if(d.adiantamentos) lote.set(fbDb.collection('cadastros').doc('adiantamentos'), { itens: d.adiantamentos });
         Object.keys(d.lancamentos || {}).forEach(qId =>
             lote.set(fbDb.collection('lancamentos').doc(String(qId)), d.lancamentos[qId]));
         return lote.commit().then(() => alert("Dados enviados para a nuvem!")).catch(erroNuvem);
@@ -261,12 +294,13 @@
         if(ativa === 'pagePonto' && !pontoEditado) { verificarDataQuinzena(); atualizarPontoHoje(); }
         if(ativa === 'pageRelatorios' && !relEditado) renderRelatorio();
         if(ativa === 'pageResumoObra') renderResumoObra();
+        if(ativa === 'pageFinanceiro') renderFinanceiro();
     }
 
     function aoReceberDados(tipo, doCache) {
         if(!doCache) confirmadosPeloServidor.add(tipo);
         refrescarTela();
-        if(!migracaoVerificada && confirmadosPeloServidor.size === 4) {
+        if(!migracaoVerificada && confirmadosPeloServidor.size === 5) {
             migracaoVerificada = true;
             verificarMigracao();
         }
@@ -294,9 +328,10 @@
     }
 
     function iniciarSincronizacao() {
-        ['funcionarios', 'obras', 'quinzenas'].forEach(t => {
+        ['funcionarios', 'obras', 'quinzenas', 'adiantamentos'].forEach(t => {
             fbDb.collection('cadastros').doc(t).onSnapshot(snap => {
-                db[t] = snap.exists ? (snap.data().itens || []) : [];
+                const vazio = (t === 'adiantamentos') ? {} : [];
+                db[t] = snap.exists ? (snap.data().itens || vazio) : vazio;
                 aoReceberDados(t, snap.metadata.fromCache);
             }, erroNuvem);
         });
@@ -343,6 +378,7 @@
         if(id === 'pagePonto') { verificarDataQuinzena(); atualizarPontoHoje(); }
         if(id === 'pageRelatorios') renderRelatorio();
         if(id === 'pageResumoObra') renderResumoObra();
+        if(id === 'pageFinanceiro') renderFinanceiro();
         renderTabelasCadastros();
     }
 
@@ -352,7 +388,8 @@
     }
 
     function calcularValorHE(valorDiaria, horas) {
-        return (valorDiaria && horas) ? (parseFloat(horas) * (parseFloat(valorDiaria) / 8)) : 0;
+        const h = parseFloat(String(horas ?? '').replace(',', '.'));
+        return (valorDiaria && h) ? (h * (parseFloat(valorDiaria) / 8)) : 0;
     }
 
     function salvarPontoHoje() {
@@ -569,7 +606,7 @@
 
     function preencherSelects() {
         const dtLocal = getDataLocalISO();
-        ['sel_q_ativa', 'sel_rel_q', 'sel_resumo_q'].forEach(sId => {
+        ['sel_q_ativa', 'sel_rel_q', 'sel_resumo_q', 'sel_fin_q'].forEach(sId => {
             const s = document.getElementById(sId); if(!s) return;
             const valAnterior = s.value;
             s.innerHTML = db.quinzenas.map(q => {
@@ -608,6 +645,128 @@
         document.getElementById('container_resumo_obra').innerHTML = html || "Sem lançamentos nesta quinzena.";
     }
 
+    // ---------- Financeiro e adiantamentos ----------
+    function listaAdiantamentos(qId, fId) {
+        return (db.adiantamentos && db.adiantamentos[qId] && db.adiantamentos[qId][fId]) || [];
+    }
+    function totalAdiantamentos(qId, fId) {
+        return listaAdiantamentos(qId, fId).reduce((soma, a) => soma + (parseFloat(a.valor) || 0), 0);
+    }
+    function gravarAdiantamentos(qId, fId, lista) {
+        if(!db.adiantamentos[qId]) db.adiantamentos[qId] = {};
+        db.adiantamentos[qId][fId] = lista;
+        fbDb.collection('cadastros').doc('adiantamentos')
+            .set({ itens: { [qId]: { [fId]: lista } } }, { merge: true }).catch(erroNuvem);
+    }
+    function dinheiro(v) { return 'R$ ' + v.toFixed(2); }
+
+    function resumoFinanceiro(f, qId) {
+        let periodos = 0, horas = 0;
+        Object.values(db.lancamentos[qId] || {}).forEach(dia => {
+            const l = dia[f.id];
+            if(!l) return;
+            if(l.m) periodos++;
+            if(l.t) periodos++;
+            const he = parseFloat(String(l.hev || '').replace(',', '.'));
+            if(!isNaN(he)) horas += he;
+        });
+        const valor = parseFloat(f.valor) || 0;
+        const diarias = periodos / 2;
+        const total = (diarias * valor) + calcularValorHE(valor, horas);
+        const adiant = totalAdiantamentos(qId, f.id);
+        return { valor, diarias, horas, total, adiant, final: total - adiant };
+    }
+
+    function renderFinanceiro() {
+        const qId = document.getElementById('sel_fin_q').value;
+        const cont = document.getElementById('container_financeiro');
+        if(!qId) { cont.innerHTML = "Cadastre uma quinzena para ver o financeiro."; return; }
+        const ativos = funcionariosAtivos();
+        if(!ativos.length) { cont.innerHTML = "Nenhum diarista ativo."; return; }
+
+        const T = { diarias: 0, horas: 0, adiant: 0, total: 0, final: 0 };
+        let h = `<table class="tab-fin"><thead><tr><th class="col-nome">DIARISTA</th><th>VALOR DIÁRIA</th><th>DIÁRIAS</th><th>HORAS EXTRAS</th><th>ADIANTAMENTO</th><th></th><th>TOTAL A RECEBER</th><th class="total-final">VALOR FINAL</th></tr></thead><tbody>`;
+        ativos.forEach(f => {
+            const r = resumoFinanceiro(f, qId);
+            T.diarias += r.diarias; T.horas += r.horas; T.adiant += r.adiant; T.total += r.total; T.final += r.final;
+            h += `<tr><td class="col-nome">${f.nome}</td>
+                <td class="val">${dinheiro(r.valor)}</td>
+                <td>${r.diarias}</td>
+                <td>${+r.horas.toFixed(2)}</td>
+                <td class="val">${dinheiro(r.adiant)}</td>
+                <td><button class="btn-tabela" style="background:var(--accent)" onclick="abrirAdiantamento(${f.id})">ADIANTAMENTO</button></td>
+                <td class="val">${dinheiro(r.total)}</td>
+                <td class="val total-final ${r.final < 0 ? 'neg' : ''}">${dinheiro(r.final)}</td></tr>`;
+        });
+        h += `<tr style="font-weight:bold; background:#eee;"><td class="col-nome" style="background:#eee;">TOTAL</td><td></td>
+            <td>${T.diarias}</td><td>${+T.horas.toFixed(2)}</td>
+            <td class="val">${dinheiro(T.adiant)}</td><td></td>
+            <td class="val">${dinheiro(T.total)}</td>
+            <td class="val ${T.final < 0 ? 'neg' : ''}">${dinheiro(T.final)}</td></tr>`;
+        cont.innerHTML = h + `</tbody></table>`;
+    }
+
+    let advFuncId = null, advQId = null, advLinhas = [];
+
+    function abrirAdiantamento(fId) {
+        const qId = document.getElementById('sel_fin_q').value;
+        const f = db.funcionarios.find(x => x.id == fId);
+        const q = db.quinzenas.find(x => x.id == qId);
+        if(!f || !q) return;
+        advFuncId = f.id; advQId = qId;
+        advLinhas = listaAdiantamentos(qId, f.id).map(a => ({ data: a.data, valor: a.valor }));
+        if(!advLinhas.length) advLinhas.push({ data: getDataLocalISO(), valor: '' });
+        document.getElementById('adv_titulo').innerText = 'Adiantamentos - ' + f.nome;
+        document.getElementById('adv_sub').innerText = 'Período: ' + q.nome;
+        renderLinhasAdv();
+        document.getElementById('modalAdiant').style.display = 'flex';
+    }
+    function fecharAdiantamento() { document.getElementById('modalAdiant').style.display = 'none'; }
+
+    function lerLinhasAdv() {
+        advLinhas = Array.from(document.querySelectorAll('#adv_corpo tr')).map(tr => ({
+            data: tr.querySelector('.adv-data').value,
+            valor: tr.querySelector('.adv-valor').value
+        }));
+    }
+    function renderLinhasAdv() {
+        document.getElementById('adv_corpo').innerHTML = advLinhas.map((a, i) =>
+            `<tr><td><input type="date" class="adv-data" value="${a.data || ''}"></td>
+                 <td><input type="number" step="0.01" min="0" class="adv-valor" value="${a.valor}" oninput="atualizarTotalAdv()"></td>
+                 <td><button class="btn-tabela" style="background:var(--danger)" onclick="removerLinhaAdv(${i})">X</button></td></tr>`).join('');
+        atualizarTotalAdv();
+    }
+    function atualizarTotalAdv() {
+        let soma = 0;
+        document.querySelectorAll('#adv_corpo .adv-valor').forEach(inp => soma += parseFloat(String(inp.value).replace(',', '.')) || 0);
+        document.getElementById('adv_total').innerText = 'Total de adiantamentos: ' + dinheiro(soma);
+    }
+    function adicionarLinhaAdv() {
+        lerLinhasAdv();
+        advLinhas.push({ data: getDataLocalISO(), valor: '' });
+        renderLinhasAdv();
+    }
+    function removerLinhaAdv(i) {
+        lerLinhasAdv();
+        advLinhas.splice(i, 1);
+        renderLinhasAdv();
+    }
+    function salvarAdiantamentos() {
+        lerLinhasAdv();
+        const validas = [];
+        for(const a of advLinhas) {
+            if(String(a.valor).trim() === '') continue; // linha em branco é ignorada
+            const v = parseFloat(String(a.valor).replace(',', '.'));
+            if(isNaN(v) || v <= 0) return alert("Informe um valor de adiantamento maior que zero.");
+            if(!a.data) return alert("Informe a data de cada adiantamento.");
+            validas.push({ data: a.data, valor: Math.round(v * 100) / 100 });
+        }
+        validas.sort((a, b) => a.data < b.data ? -1 : (a.data > b.data ? 1 : 0));
+        gravarAdiantamentos(advQId, advFuncId, validas);
+        fecharAdiantamento();
+        renderFinanceiro();
+    }
+
     function enviarWhatsApp() {
         const qId = document.getElementById('sel_rel_q').value;
         const q = db.quinzenas.find(x => x.id == qId);
@@ -617,7 +776,9 @@
             Object.values(db.lancamentos[qId] || {}).forEach(dia => {
                 const l = dia[f.id]; if(l){ sD += (l.m?0.5:0) + (l.t?0.5:0); vHE += calcularValorHE(f.valor, l.hev); }
             });
-            msg += `👤 *${f.nome}*\n💰 Total: R$ ${((sD * f.valor) + vHE).toFixed(2)}\n🔑 PIX: ${f.pix}\n\n`;
+            const totalF = (sD * f.valor) + vHE;
+            const adiantF = totalAdiantamentos(qId, f.id);
+            msg += `${EMO.pessoa} *${f.nome}*\n${EMO.dinheiro} Total: R$ ${totalF.toFixed(2)}\nAdiantamentos: R$ ${adiantF.toFixed(2)}\n*Valor final: R$ ${(totalF - adiantF).toFixed(2)}*\n${EMO.chave} PIX: ${f.pix}\n\n`;
         });
         window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`);
     }
@@ -642,7 +803,7 @@
         while(d <= dFim) { dias.push(new Date(d)); d.setDate(d.getDate()+1); }
 
         const colTotal = 1 + dias.length * 4;
-        const titulosFim = ['TOTAL R$', 'PERÍODOS (M+T)', 'DIAS TRABALHADOS', 'DIAS COM HE', 'TOTAL HORAS EXTRAS'];
+        const titulosFim = ['TOTAL R$', 'PERÍODOS (M+T)', 'DIAS TRABALHADOS', 'DIAS COM HE', 'TOTAL HORAS EXTRAS', 'ADIANTAMENTOS', 'VALOR FINAL A RECEBER'];
         const nCols = colTotal + titulosFim.length;
         const novaLinha = () => new Array(nCols).fill(null); // null = célula realmente vazia
 
@@ -688,6 +849,9 @@
             row[colTotal+2] = periodos / 2;
             row[colTotal+3] = diasHE;
             row[colTotal+4] = horasHE;
+            const adiantF = totalAdiantamentos(qId, f.id);
+            row[colTotal+5] = Math.round(adiantF * 100) / 100;
+            row[colTotal+6] = Math.round((row[colTotal] - adiantF) * 100) / 100;
             ws_data.push(row);
         });
 
@@ -702,12 +866,14 @@
             fmt(colTotal+2, '0.0');
             fmt(colTotal+3, '0');
             fmt(colTotal+4, '0.0');
+            fmt(colTotal+5, '"R$" #,##0.00');
+            fmt(colTotal+6, '"R$" #,##0.00');
             dias.forEach((dia, i) => fmt(1 + i*4 + 2, '0.0'));
         }
 
         ws['!cols'] = [{ wch: 26 }]
             .concat(dias.flatMap(() => [{ wch: 5 }, { wch: 5 }, { wch: 5 }, { wch: 5 }]))
-            .concat([{ wch: 14 }, { wch: 16 }, { wch: 18 }, { wch: 13 }, { wch: 20 }]);
+            .concat([{ wch: 14 }, { wch: 16 }, { wch: 18 }, { wch: 13 }, { wch: 20 }, { wch: 16 }, { wch: 22 }]);
 
         let wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, "Fechamento");
