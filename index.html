@@ -197,7 +197,7 @@
     <button class="btn-save" style="background:var(--danger)" onclick="sair()">🚪 SAIR</button>
 </div>
 
-<footer>Delta Engenharia - Gestão v3.0<span id="status_sync"></span></footer>
+<footer>Delta Engenharia - Gestão v3.1<span id="status_sync"></span></footer>
 
 <script>
     // ===== CONFIGURAÇÃO DO FIREBASE =====
@@ -226,6 +226,19 @@
     // Funcionário sem o campo "ativo" (cadastrado antes desta versão) conta como ativo
     function estaAtivo(f) { return f.ativo !== false; }
     function funcionariosAtivos() { return db.funcionarios.filter(estaAtivo); }
+
+    // Diaristas inativos que trabalharam (ou têm adiantamento) no período continuam nos relatórios
+    function temMovimentoNoPeriodo(f, qId) {
+        const temLanc = Object.values(db.lancamentos[qId] || {}).some(dia => {
+            const l = dia[f.id];
+            return l && (l.m || l.t || l.hev || l.heo);
+        });
+        return temLanc || totalAdiantamentos(qId, f.id) > 0;
+    }
+    function funcionariosDoPeriodo(qId) {
+        return db.funcionarios.filter(f => estaAtivo(f) || temMovimentoNoPeriodo(f, qId));
+    }
+    function nomeComStatus(f) { return estaAtivo(f) ? f.nome : f.nome + ' (inativo)'; }
 
     // ---------- Gravação na nuvem ----------
     function erroNuvem(e) {
@@ -467,9 +480,9 @@
         dias.forEach(() => h += `<th>M</th><th>T</th><th class="th-he">HE</th><th class="th-he">OB</th>`);
         h += `<th></th></tr></thead><tbody>`;
 
-        funcionariosAtivos().forEach((f) => {
+        funcionariosDoPeriodo(qId).forEach((f) => {
             let sD = 0, vHE = 0;
-            h += `<tr><td class="col-nome">${f.nome}</td>`;
+            h += `<tr><td class="col-nome">${nomeComStatus(f)}</td>`;
             dias.forEach(dia => {
                 const dt = `${dia.getFullYear()}-${String(dia.getMonth() + 1).padStart(2, '0')}-${String(dia.getDate()).padStart(2, '0')}`;
                 const l = db.lancamentos[qId]?.[dt]?.[f.id] || {m:'', t:'', hev:'', heo:''};
@@ -681,15 +694,15 @@
         const qId = document.getElementById('sel_fin_q').value;
         const cont = document.getElementById('container_financeiro');
         if(!qId) { cont.innerHTML = "Cadastre uma quinzena para ver o financeiro."; return; }
-        const ativos = funcionariosAtivos();
-        if(!ativos.length) { cont.innerHTML = "Nenhum diarista ativo."; return; }
+        const ativos = funcionariosDoPeriodo(qId);
+        if(!ativos.length) { cont.innerHTML = "Nenhum diarista com lançamentos neste período."; return; }
 
         const T = { diarias: 0, horas: 0, adiant: 0, total: 0, final: 0 };
         let h = `<table class="tab-fin"><thead><tr><th class="col-nome">DIARISTA</th><th>VALOR DIÁRIA</th><th>DIÁRIAS</th><th>HORAS EXTRAS</th><th>ADIANTAMENTO</th><th></th><th>TOTAL A RECEBER</th><th class="total-final">VALOR FINAL</th></tr></thead><tbody>`;
         ativos.forEach(f => {
             const r = resumoFinanceiro(f, qId);
             T.diarias += r.diarias; T.horas += r.horas; T.adiant += r.adiant; T.total += r.total; T.final += r.final;
-            h += `<tr><td class="col-nome">${f.nome}</td>
+            h += `<tr><td class="col-nome">${nomeComStatus(f)}</td>
                 <td class="val">${dinheiro(r.valor)}</td>
                 <td>${r.diarias}</td>
                 <td>${+r.horas.toFixed(2)}</td>
@@ -771,14 +784,14 @@
         const qId = document.getElementById('sel_rel_q').value;
         const q = db.quinzenas.find(x => x.id == qId);
         let msg = `*DELTA ENGENHARIA - FECHAMENTO*\n*Período: ${q.nome}*\n\n`;
-        funcionariosAtivos().forEach((f) => {
+        funcionariosDoPeriodo(qId).forEach((f) => {
             let sD = 0, vHE = 0;
             Object.values(db.lancamentos[qId] || {}).forEach(dia => {
                 const l = dia[f.id]; if(l){ sD += (l.m?0.5:0) + (l.t?0.5:0); vHE += calcularValorHE(f.valor, l.hev); }
             });
             const totalF = (sD * f.valor) + vHE;
             const adiantF = totalAdiantamentos(qId, f.id);
-            msg += `${EMO.pessoa} *${f.nome}*\n${EMO.dinheiro} Total: R$ ${totalF.toFixed(2)}\nAdiantamentos: R$ ${adiantF.toFixed(2)}\n*Valor final: R$ ${(totalF - adiantF).toFixed(2)}*\n${EMO.chave} PIX: ${f.pix}\n\n`;
+            msg += `${EMO.pessoa} *${nomeComStatus(f)}*\n${EMO.dinheiro} Total: R$ ${totalF.toFixed(2)}\nAdiantamentos: R$ ${adiantF.toFixed(2)}\n*Valor final: R$ ${(totalF - adiantF).toFixed(2)}*\n${EMO.chave} PIX: ${f.pix}\n\n`;
         });
         window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`);
     }
@@ -822,9 +835,9 @@
         });
 
         const ws_data = [l1, l2];
-        funcionariosAtivos().forEach(f => {
+        funcionariosDoPeriodo(qId).forEach(f => {
             const row = novaLinha();
-            row[0] = f.nome;
+            row[0] = nomeComStatus(f);
             const valor = parseFloat(f.valor) || 0;
             let periodos = 0, diasHE = 0, horasHE = 0, vHE = 0;
 
