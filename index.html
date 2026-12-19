@@ -212,7 +212,7 @@
     <button class="btn-save" style="background:var(--danger)" onclick="sair()">🚪 SAIR</button>
 </div>
 
-<footer>Delta Engenharia - Gestão v3.2<span id="status_sync"></span></footer>
+<footer>Delta Engenharia - Gestão v3.3<span id="status_sync"></span></footer>
 
 <script>
     // ===== CONFIGURAÇÃO DO FIREBASE =====
@@ -757,8 +757,7 @@
         const curto = iso => iso.slice(8) + '/' + iso.slice(5, 7);
 
         funcionariosDoPeriodo(qId).forEach(f => {
-            const g = { soManha: [], soTarde: [], heSemObra: [], obraSemHe: [], obraInvalida: [], foraPeriodo: [] };
-            let temAlgo = false;
+            const g = { heSemObra: [], obraSemHe: [], obraInvalida: [], foraPeriodo: [] };
             dias.forEach(dt => {
                 const l = lanc[dt] && lanc[dt][f.id];
                 if(!l) return;
@@ -767,18 +766,12 @@
                 const he = parseFloat(hev.replace(',', '.'));
                 const temHE = !isNaN(he) && he !== 0;
                 if(!(m || t || hev || heo)) return;
-                temAlgo = true;
                 if(dt < q.inicio || dt > q.fim) g.foraPeriodo.push(curto(dt));
-                if(m && !t) g.soManha.push(curto(dt));
-                if(t && !m) g.soTarde.push(curto(dt));
                 if(temHE && !heo) g.heSemObra.push(curto(dt));
                 if(heo && !temHE) g.obraSemHe.push(curto(dt));
                 [m, t, heo].forEach(sg => { if(sg && !siglas.has(sg)) g.obraInvalida.push(`${curto(dt)} (${sg})`); });
             });
             const nome = nomeComStatus(f);
-            if(estaAtivo(f) && !temAlgo) avisos.push(`<strong>${nome}</strong>: nenhum lançamento nesta quinzena.`);
-            if(g.soManha.length) avisos.push(`<strong>${nome}</strong>: manhã preenchida e tarde vazia em ${g.soManha.join(', ')}.`);
-            if(g.soTarde.length) avisos.push(`<strong>${nome}</strong>: tarde preenchida e manhã vazia em ${g.soTarde.join(', ')}.`);
             if(g.heSemObra.length) avisos.push(`<strong>${nome}</strong>: hora extra sem obra da HE em ${g.heSemObra.join(', ')}.`);
             if(g.obraSemHe.length) avisos.push(`<strong>${nome}</strong>: obra da HE preenchida sem horas em ${g.obraSemHe.join(', ')}.`);
             if(g.obraInvalida.length) avisos.push(`<strong>${nome}</strong>: sigla de obra não cadastrada em ${g.obraInvalida.join(', ')}.`);
